@@ -1,5 +1,6 @@
 import { test, expect, describe } from "bun:test";
-import { getEditorInjectionFor, anchorNameOf } from "../src/auto-context/context/anchors";
+import { getEditorInjectionFor, anchorNameOf, resolveTarget } from "../src/auto-context/context/anchors";
+import registerAutoContext from "../src/auto-context/index";
 
 // ── getEditorInjectionFor ────────────────────────────────────
 
@@ -193,5 +194,82 @@ describe("anchorNameOf", () => {
 	test("returns undefined for primitive input", () => {
 		expect(anchorNameOf("string")).toBeUndefined();
 		expect(anchorNameOf(42)).toBeUndefined();
+	});
+});
+
+// ── codemode nested anchor support ───────────────────────────
+
+describe("codemode nested anchors", () => {
+	test("resolveTarget walks from codemode toolCall to its anchored toolResult child", () => {
+		const assistantEntry = {
+			id: "deadbeef",
+			type: "message",
+			message: {
+				role: "assistant",
+				content: [{ type: "toolCall", id: "cm-1", name: "codemode", arguments: { code: "..." } }],
+			},
+		};
+		const resultEntry = {
+			id: "cafebabe",
+			parentId: "deadbeef",
+			type: "message",
+			message: {
+				role: "toolResult",
+				toolName: "codemode",
+				details: { anchor: { name: "cm-anchor", targetId: "deadbeef", summary: "wrapped" } },
+			},
+		};
+		const entries = [assistantEntry, resultEntry];
+		const sm = {
+			getEntry: (id: string) => entries.find((e) => e.id === id) ?? null,
+			getEntries: () => entries,
+			getLabel: () => undefined,
+		};
+		expect(resolveTarget(sm, "cm-anchor")).toBe("cafebabe");
+	});
+
+	test("tool_result hook propagates nested context anchor details onto codemode result", () => {
+		const handlers = new Map<string, Array<(event: any, ctx?: any) => any>>();
+		const fakePi = {
+			registerTool: () => {},
+			on(event: string, fn: (event: any, ctx?: any) => any) {
+				const list = handlers.get(event) ?? [];
+				list.push(fn);
+				handlers.set(event, list);
+			},
+		};
+		registerAutoContext(fakePi as never);
+
+		const toolResultHandlers = handlers.get("tool_result") ?? [];
+		expect(toolResultHandlers.length).toBeGreaterThan(0);
+
+		const anchorData = { name: "nested-1", targetId: "leaf-1", summary: "done" };
+		for (const fn of toolResultHandlers) {
+			fn({
+				toolName: "context",
+				toolCallId: "cm-call/1",
+				parentToolCallId: "cm-call",
+				isError: false,
+				details: { anchor: anchorData },
+			});
+		}
+
+		let modified: any;
+		for (const fn of toolResultHandlers) {
+			const res = fn({
+				toolName: "codemode",
+				toolCallId: "cm-call",
+				isError: false,
+				details: { calls: [{ name: "context", status: "ok" }] },
+			});
+			if (res) modified = res;
+		}
+
+		expect(modified).toEqual({
+			details: {
+				calls: [{ name: "context", status: "ok" }],
+				anchor: anchorData,
+			},
+		});
 	});
 });

@@ -17,7 +17,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { patchBindCommandContext, restoreBindCommandContext, runPending, clearCommandContext, isArmed, hasPending, getActivePivot } from "./command-actions.js";
-import { isAnchorEntry, anchorNameOf } from "./context/anchors.js";
+import { isAnchorEntry, anchorNameOf, type AnchorState } from "./context/anchors.js";
 import { registerContextRouter } from "./context/router.js";
 import { thinBeforeLastAnchor } from "./context/thin.js";
 import registerAnchorCache from "./anchor-cache/index.js";
@@ -36,8 +36,47 @@ export default function (pi: ExtensionAPI) {
 	// No-ops on non-Anthropic providers; idempotent w.r.t. pi-better-messages-cache.
 	registerAnchorCache(pi);
 
+	// ── Propagate nested anchor metadata (e.g. context(anchor) called from codemode) ──
+	// Codemode discards inner tool details and only returns text; forwarding details.anchor
+	// onto the enclosing toolResult keeps thinning, view, pivot, recall, and anchor-cache working.
+	const pendingNestedAnchors = new Map<string, AnchorState>();
+
+	pi.on("tool_result", (event) => {
+		if (
+			event.toolName === "context" &&
+			!event.isError &&
+			event.parentToolCallId &&
+			(event.details as { anchor?: AnchorState } | undefined)?.anchor
+		) {
+			pendingNestedAnchors.set(
+				event.parentToolCallId,
+				(event.details as { anchor: AnchorState }).anchor,
+			);
+			return;
+		}
+
+		const anchor = pendingNestedAnchors.get(event.toolCallId);
+		if (!anchor) return;
+		pendingNestedAnchors.delete(event.toolCallId);
+
+		if (event.parentToolCallId) {
+			pendingNestedAnchors.set(event.parentToolCallId, anchor);
+			return;
+		}
+
+		const base =
+			event.details && typeof event.details === "object" && !Array.isArray(event.details)
+				? (event.details as Record<string, unknown>)
+				: {};
+		return { details: { ...base, anchor } };
+	});
+
+	pi.on("agent_end", () => {
+		pendingNestedAnchors.clear();
+	});
+
 	// ── Context event: truncate old tool results + human-only footer status ──
-	// Receives AgentMessage[]. Anchors are toolResults with toolName=="context" and details.anchor.
+	// Receives AgentMessage[]. Anchors are toolResults with details.anchor (context or codemode).
 	let pendingRunTimer: ReturnType<typeof setTimeout> | undefined;
 
 	function buildStatusParts(ctx: any): {
@@ -142,6 +181,7 @@ export default function (pi: ExtensionAPI) {
 			clearTimeout(pendingRunTimer);
 			pendingRunTimer = undefined;
 		}
+		pendingNestedAnchors.clear();
 		clearCommandContext();
 		restoreBindCommandContext();
 	});

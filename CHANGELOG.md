@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.15.2
+
+_2026-12-10_
+
+- fix(auto-context): propagate nested `context(action="anchor")` metadata onto
+  the enclosing `codemode` tool result and recognize `codemode` anchors across
+  thinning, `view`, `pivot`, cross-session `recall`, TUI status, and
+  `anchor-cache`. Previously, calling `tools.context({ action: "anchor", ... })`
+  inside `codemode` discarded `details.anchor`, leaving old tool results and
+  thinking blocks unpruned.
+
 ## 0.15.1
 
 _2026-11-10_

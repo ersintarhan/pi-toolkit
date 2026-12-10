@@ -5,7 +5,11 @@ export interface AnchorState {
 }
 
 export function isAnchorToolResult(m: any): boolean {
-	return m?.role === "toolResult" && m?.toolName === "context" && !!m?.details?.anchor;
+	return (
+		m?.role === "toolResult" &&
+		(m?.toolName === "context" || m?.toolName === "codemode") &&
+		!!m?.details?.anchor
+	);
 }
 
 export function isAnchorEntry(e: any): boolean {
@@ -22,11 +26,14 @@ function isAnchorToolCallEntry(e: any, anchorName?: string): boolean {
 	const content = e.message?.content;
 	if (!Array.isArray(content)) return false;
 	for (const block of content) {
-		if (block?.type !== "toolCall" || block?.name !== "context") continue;
-		const args = block?.arguments;
-		if (args?.action !== "anchor") continue;
-		if (anchorName && args?.name !== anchorName) continue;
-		return true;
+		if (block?.type !== "toolCall") continue;
+		if (block.name === "context") {
+			const args = block?.arguments;
+			if (args?.action !== "anchor") continue;
+			if (anchorName && args?.name !== anchorName) continue;
+			return true;
+		}
+		if (block.name === "codemode") return true;
 	}
 	return false;
 }

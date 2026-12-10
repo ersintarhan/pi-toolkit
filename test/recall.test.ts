@@ -80,6 +80,29 @@ describe("scanAnchors", () => {
 		expect(updated.map(result => result.anchorId)).toEqual(["anchor-appended", "anchor-new", "anchor-old"]);
 	});
 
+	test("finds anchors recorded on codemode toolResult entries", async () => {
+		const sessionsDir = agentSessionsDir();
+		const sessionDir = join(sessionsDir, "--work-project--");
+		mkdirSync(sessionDir, { recursive: true });
+		writeFileSync(
+			join(sessionDir, "codemode.jsonl"),
+			entry({ type: "session", id: "session-cm", cwd }) +
+				entry({
+					type: "message",
+					id: "cm-anchor-1",
+					timestamp: "2026-04-01T00:00:00Z",
+					message: {
+						role: "toolResult",
+						toolName: "codemode",
+						details: { calls: [], anchor: { name: "needle-cm", summary: "from codemode" } },
+					},
+				}),
+		);
+
+		const found = await scanAnchors("needle", "cwd", cwd);
+		expect(found.map((r) => r.anchorName)).toEqual(["needle-cm"]);
+	});
+
 	test("excludes sessions recorded against a different cwd", async () => {
 		const sessionsDir = agentSessionsDir();
 		const mine = join(sessionsDir, "--work-project--");

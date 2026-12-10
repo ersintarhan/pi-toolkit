@@ -91,4 +91,20 @@ describe("thinBeforeLastAnchor", () => {
 		expect(thinBeforeLastAnchor(messages)).toBe(true);
 		expect(arrayResult.content[0].text).toMatch(/^z{20}…✂900$/);
 	});
+
+	test("recognizes codemode-wrapped anchors and thins earlier codemode results", () => {
+		const priorCodemode = { role: "toolResult", toolName: "codemode", content: "c".repeat(1200) };
+		const codemodeAnchor = {
+			role: "toolResult",
+			toolName: "codemode",
+			details: { calls: [], anchor: { name: "cm-phase", summary: "done" } },
+			content: "Script completed\n[Anchor: cm-phase]\ndone",
+		};
+		const messages: any[] = [user(), assistant(think(), call("codemode")), priorCodemode, codemodeAnchor];
+
+		expect(thinBeforeLastAnchor(messages)).toBe(true);
+		expect(priorCodemode.content).toMatch(/^c{20}…✂1200$/);
+		expect(messages[1].content.map((b: any) => b.type)).toEqual(["toolCall"]);
+		expect(codemodeAnchor.content).toBe("Script completed\n[Anchor: cm-phase]\ndone");
+	});
 });

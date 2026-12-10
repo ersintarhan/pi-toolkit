@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { isAnchorEntry } from "./context/anchors.js";
 
 function getSessionsDir(): string {
 	return path.join(getAgentDir(), "sessions");
@@ -248,7 +249,9 @@ async function loadSessionAnchors(file: string, mtime: number, signal?: AbortSig
 		for await (const line of lines) {
 			if (signal?.aborted) throw abortError();
 			const isSession = line.includes('"type":"session"');
-			const isAnchor = line.includes('"toolName":"context"') && line.includes('"anchor"');
+			const isAnchor =
+				(line.includes('"toolName":"context"') || line.includes('"toolName":"codemode"')) &&
+				line.includes('"anchor"');
 			if (!isSession && !isAnchor) continue;
 
 			let entry: any;
@@ -257,12 +260,7 @@ async function loadSessionAnchors(file: string, mtime: number, signal?: AbortSig
 				header = entry;
 				continue;
 			}
-			if (
-				entry.type === "message" &&
-				entry.message?.role === "toolResult" &&
-				entry.message?.toolName === "context" &&
-				entry.message?.details?.anchor
-			) {
+			if (isAnchorEntry(entry)) {
 				const anchor = entry.message.details.anchor;
 				if (!anchor?.name || !anchor?.summary) continue;
 				anchors.push({
