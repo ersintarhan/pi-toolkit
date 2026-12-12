@@ -497,16 +497,18 @@ export default function claudeOauthAdapter(pi: ExtensionAPI) {
       return;
     }
 
+    // Pi 1.2+: custom-message runs carry no user prompt.
+    const prompt = event.messageType === "custom" ? "" : event.prompt;
     activeTurn = {
       docsSection: resolved.docsSection,
-      shouldInject: shouldInjectDocs(event.prompt),
+      shouldInject: shouldInjectDocs(prompt),
       mode: getEnvMode(),
-      prompt: event.prompt,
+      prompt,
       timestamp: Date.now(),
     };
 
     log("before_agent_start", {
-      prompt: event.prompt,
+      prompt,
       shouldInject: activeTurn.shouldInject,
       mode: activeTurn.mode,
       scope: getEnvScope(),

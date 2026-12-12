@@ -10,6 +10,7 @@ const SYSTEM_PROMPT = `Base prompt\n\n${DOCS_MARKER}\n- Pi docs\n\n# Project Con
 const envNames = [
   "PI_CLAUDE_OAUTH_REINJECT_SCOPE",
   "PI_CLAUDE_OAUTH_LOG_FILE",
+  "PI_CLAUDE_CODE_VERSION",
 ] as const;
 let savedEnv: Record<string, string | undefined>;
 
@@ -69,6 +70,15 @@ describe("Claude OAuth adapter regression", () => {
       handlers.before_provider_request?.({ payload }, ctx),
     ).toBeUndefined();
     expect(payload.system[0]?.text).toBe(IDENTITY);
+  });
+
+  test("handles custom-message runs without a user prompt (Pi 1.2+)", () => {
+    const { handlers, ctx } = setup(true);
+    const result = handlers.before_agent_start?.(
+      { messageType: "custom", message: { customType: "x" }, systemPrompt: SYSTEM_PROMPT },
+      ctx,
+    );
+    expect(result.systemPrompt).toBe("Base prompt\n\n# Project Context\nProject");
   });
 
   test("adds one billing header, removes identity, and stays idempotent", () => {

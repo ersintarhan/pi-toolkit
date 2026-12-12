@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.16.0
+
+_2026-12-12_
+
+- Require Pi `1.10+` (`pi-ai`, `pi-coding-agent`, `pi-tui` peer range
+  `^1.10.0`); reviewed the Pi 1.2–1.10 changelogs against the extension
+  surface and verified against Pi 1.10.0 (typecheck, lint, 105 tests, and a
+  live `--list-models` extension-load smoke test all pass).
+- fix(claude-oauth): handle Pi 1.2+ `before_agent_start` custom-message runs
+  (`pi.sendMessage(..., { triggerTurn: true })`), which carry no user
+  `prompt`; docs re-injection now treats them as an empty prompt instead of
+  reading a field that no longer exists on that event variant.
+
 ## 0.15.2
 
 _2026-12-10_
