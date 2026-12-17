@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.17.0
+
+_2026-12-17_
+
+- feat(auto-context): anchor compaction. Once context reaches 70%, everything
+  before the second-to-last anchor is compacted into one summary and the last
+  two anchor segments stay raw. With fewer than two anchors the agent gets a
+  one-time nudge to anchor instead. Pi's own threshold/overflow/manual
+  compactions use the same cut, falling back to Pi's default cut when the kept
+  tail would exceed 45% of the window.
+- Summaries are written by `PI_TOOLKIT_DIGEST_MODEL` (`provider/model`) or the
+  session model; if the digest model fails, the session model retries with the
+  same cut before Pi's native compaction takes over.
+- Replaces the standalone `pi-lite-compact` extension; do not run both.
+
 ## 0.16.0
 
 _2026-12-12_
