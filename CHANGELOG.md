@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.17.1
+
+_2026-12-18_
+
+- fix(auto-context): `context view` shows the anchor's toolResult id, the same
+  id `recall` prints. Pivot already accepted either id; only the display
+  differed.
+- test: cover the anchor-compaction trigger (`agent_settled` at 70%, one-time
+  nudge with fewer than two anchors) and the digest-model cut in
+  `session_before_compact`.
+
 ## 0.17.0
 
 _2026-12-17_
