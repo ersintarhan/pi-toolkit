@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyCut, parseModelRef, planAnchorCut } from "../src/auto-context/context/compress";
+import { applyCut, parseModelRef, planAnchorCut, registerAnchorCompaction } from "../src/auto-context/context/compress";
 
 let n = 0;
 const msg = (id: string, parentId: string | null, message: any) => ({ id, parentId, type: "message", message });
@@ -67,4 +67,92 @@ test("parseModelRef", () => {
 	expect(parseModelRef("openrouter/a/b")).toEqual(["openrouter", "a/b"]);
 	expect(parseModelRef("nope")).toBeUndefined();
 	expect(parseModelRef(undefined)).toBeUndefined();
+});
+
+
+function fakeSetup(spec: string[], percentRef: { percent: number | null }) {
+	const { branch, projection } = build(spec);
+	const handlers: Record<string, any> = {};
+	const sent: any[] = [];
+	const compactCalls: any[] = [];
+	const pi: any = {
+		on: (event: string, handler: any) => { handlers[event] = handler; },
+		sendMessage: (msg: any, opts: any) => sent.push({ msg, opts }),
+	};
+	const ctx: any = {
+		hasUI: false,
+		ui: { notify: () => {} },
+		isIdle: () => true,
+		hasPendingMessages: () => false,
+		getContextUsage: () => (percentRef.percent == null ? null : { percent: percentRef.percent }),
+		model: { provider: "sessionprov", id: "sessionmodel", contextWindow: 1_000_000 },
+		modelRegistry: {
+			find: (provider: string, id: string) => (provider === "testprov" ? { provider, id, contextWindow: 1_000_000 } : undefined),
+			getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }),
+		},
+		sessionManager: { buildSessionProjection: () => projection, getBranch: () => branch },
+		compact: (opts: any) => { compactCalls.push(opts); opts.onComplete?.(); },
+	};
+	return { branch, handlers, sent, compactCalls, ctx, pi };
+}
+
+describe("registerAnchorCompaction trigger", () => {
+	test("agent_settled compacts at 70% with two anchors", async () => {
+		const ref = { percent: 75 };
+		const s = fakeSetup(["u", "A", "u", "A", "u"], ref);
+		registerAnchorCompaction(s.pi);
+		await s.handlers.agent_settled({}, s.ctx);
+		expect(s.compactCalls).toHaveLength(1);
+		expect(s.sent).toHaveLength(0);
+		ref.percent = 50;
+		await s.handlers.agent_settled({}, s.ctx);
+		expect(s.compactCalls).toHaveLength(1);
+	});
+
+	test("nudges once per crossing when fewer than two anchors", async () => {
+		const ref = { percent: 80 };
+		const s = fakeSetup(["u", "A", "u"], ref);
+		registerAnchorCompaction(s.pi);
+		await s.handlers.agent_settled({}, s.ctx);
+		await s.handlers.agent_settled({}, s.ctx);
+		expect(s.sent).toHaveLength(1);
+		expect(s.sent[0].opts).toMatchObject({ deliverAs: "nextTurn" });
+		expect(s.compactCalls).toHaveLength(0);
+		ref.percent = 10;
+		await s.handlers.agent_settled({}, s.ctx);
+		ref.percent = 80;
+		await s.handlers.agent_settled({}, s.ctx);
+		expect(s.sent).toHaveLength(2);
+	});
+
+	test("session_before_compact applies the anchor cut with the digest model", async () => {
+		const prev = process.env.PI_TOOLKIT_DIGEST_MODEL;
+		process.env.PI_TOOLKIT_DIGEST_MODEL = "testprov/digestmodel";
+		try {
+			const s = fakeSetup(["u", "A", "u", "A", "u"], { percent: null });
+			let capturedPrep: any;
+			let capturedModel: any;
+			registerAnchorCompaction(s.pi, {
+				compact: async (prep: any, model: any) => {
+					capturedPrep = prep;
+					capturedModel = model;
+					return { summary: "s", firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore, details: prep.fileOps };
+				},
+			} as any);
+			const event: any = {
+				branchEntries: s.branch,
+				preparation: { firstKeptEntryId: "native", messagesToSummarize: [], turnPrefixMessages: [], isSplitTurn: false, tokensBefore: 123, fileOps: { read: [], edited: [] } },
+				customInstructions: undefined,
+				signal: { aborted: false },
+			};
+			const out = await s.handlers.session_before_compact(event, s.ctx);
+			const callEntry = s.branch[1]!; // second-to-last anchor toolCall (only 2 anchors: idx 1 and 4)
+			expect(capturedPrep.firstKeptEntryId).toBe(callEntry.id);
+			expect(capturedModel.id).toBe("digestmodel");
+			expect(out.compaction.summary).toBe("s");
+		} finally {
+			if (prev === undefined) delete process.env.PI_TOOLKIT_DIGEST_MODEL;
+			else process.env.PI_TOOLKIT_DIGEST_MODEL = prev;
+		}
+	});
 });

@@ -99,7 +99,8 @@ export function registerContextRouter(pi: ExtensionAPI) {
 						const indent = item.onBranch ? "" : "  ";
 						const summaryIndent = item.onBranch ? "  " : "    ";
 						const marker = a.id === latestOnBranchId ? " <- latest" : "";
-						lines.push(`${indent}${a.data.name} [${a.data.targetId.slice(0, 8)}]${marker}`);
+						// Show the anchor toolResult id, same as recall; resolveTarget accepts it for pivot.
+						lines.push(`${indent}${a.data.name} [${a.id.slice(0, 8)}]${marker}`);
 						lines.push(`${summaryIndent}summary: ${a.data.summary}`);
 					}
 
