@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.17.2
+
+_2026-12-18_
+
+- fix(auto-context): cap compaction summaries. pi's `compact()` sets no output
+  limit and its update prompt keeps every past item, so summaries grew with each
+  compaction (seen: 270K chars, 50-85K output tokens per compaction). Every
+  compaction now gets a size instruction (about 6,000 words, rewrite instead of
+  append), after any `/compact` instructions.
+- fix(auto-context): compactions without an anchor cut are also handled by the
+  toolkit (pi's own cut, same summary cap), not only when
+  `PI_TOOLKIT_DIGEST_MODEL` is set.
+
 ## 0.17.1
 
 _2026-12-18_
