@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.18.0
+
+_2026-12-19_
+
+- remove(auto-context): anchor compaction (added in 0.17.0) and the summary cap
+  (0.17.2) are gone. The toolkit no longer triggers compactions or handles
+  `session_before_compact`; compaction is back to Pi's own manual/auto
+  compaction or another compaction extension. `PI_TOOLKIT_DIGEST_MODEL` is no
+  longer read. Anchors, thinning, recall, pivot and the anchor cache are
+  unchanged.
+
 ## 0.17.2
 
 _2026-12-18_

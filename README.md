@@ -106,7 +106,6 @@ Adds the `context` tool with `view`, `recall`, `anchor`, and `pivot`, plus a bun
 
 - **Anchors** are retrospective checkpoints, stored as ordinary session entries — no side database, so they survive resume and branch navigation.
 - **Tool results before the last anchor are truncated out of the request.** The session file on disk keeps everything, but the running agent cannot pull that text back — there is no expand-back tool. An anchor's summary is the only surviving record of the work before it, which is why the skill insists summaries capture outcomes rather than topics.
-- **Anchor compaction:** once context passes 70%, everything before the second-to-last anchor is compacted into one summary; the last two anchor segments stay raw. With fewer than two anchors the agent gets a one-time nudge to anchor instead. Pi's own compactions use the same cut, falling back to Pi's default cut when the kept tail would exceed 45% of the window. The summary is written by `PI_TOOLKIT_DIGEST_MODEL` (`provider/model`) or, when unset, the session model.
 - **`recall`** searches anchors across past sessions, scoped to the current cwd by default.
 - **Anchor-aware prompt caching:** on Anthropic, the rolling cache marker is shifted onto the last anchor's block instead of a new marker being added, so truncation stops invalidating the prefix every turn. It follows Pi's own payload markers and `PI_CACHE_RETENTION`, and adds nothing when Pi supplies no marker or retention is `none`.
 - An optional human-only TUI footer (`ctx … · anchor:…`) that is never sent to the model; disable `status-display.ts` to hide it.
@@ -203,9 +202,6 @@ export CROFAI_API_KEY=...
 # Prompt-cache retention (the anchor cache follows Pi's payload markers)
 export PI_CACHE_RETENTION=long           # long | short | none
 export PI_ANCHOR_CACHE_TTL=1h            # explicit override: 1h | 5m
-
-# Compaction summaries (default: session model)
-export PI_TOOLKIT_DIGEST_MODEL=minimax/MiniMax-M3
 ```
 
 <details>

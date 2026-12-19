@@ -20,7 +20,6 @@ import { patchBindCommandContext, restoreBindCommandContext, runPending, clearCo
 import { isAnchorEntry, anchorNameOf, type AnchorState } from "./context/anchors.js";
 import { registerContextRouter } from "./context/router.js";
 import { thinBeforeLastAnchor } from "./context/thin.js";
-import { registerAnchorCompaction } from "./context/compress.js";
 import registerAnchorCache from "./anchor-cache/index.js";
 import { createLogger } from "../logger.js";
 import { setOptionalStatus } from "../status-display.js";
@@ -36,9 +35,6 @@ export default function (pi: ExtensionAPI) {
 	// Anchor-aware Anthropic prompt-cache breakpoint optimization.
 	// No-ops on non-Anthropic providers; idempotent w.r.t. pi-better-messages-cache.
 	registerAnchorCache(pi);
-
-	// Over COMPACT_PERCENT: summarize history before the second-to-last anchor.
-	registerAnchorCompaction(pi);
 
 	// ── Propagate nested anchor metadata (e.g. context(anchor) called from codemode) ──
 	// Codemode discards inner tool details and only returns text; forwarding details.anchor
