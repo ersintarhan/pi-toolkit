@@ -7,6 +7,15 @@ type Preparation = SessionBeforeCompactEvent["preparation"];
 export const COMPACT_PERCENT = 70;
 /** Skip the anchor cut when the kept tail alone would exceed this share of the window. */
 const MAX_KEPT_SHARE = 0.45;
+/**
+ * pi's compact() sets no output limit and its update prompt keeps every past item, so
+ * summaries grow with each compaction (seen: 270K chars). A prompt cap is the only lever.
+ */
+export const SUMMARY_CAP_INSTRUCTIONS =
+	"Keep the whole summary under about 6,000 words. Rewrite it, do not append: list only outcomes the next steps still depend on, as short bullets; drop finished work that no longer matters, superseded decisions and resolved issues. Keep exact file paths, commands, error messages and open decisions.";
+
+/** User /compact instructions first, then the size cap. */
+export const withSummaryCap = (custom?: string) => (custom ? `${custom}\n\n${SUMMARY_CAP_INSTRUCTIONS}` : SUMMARY_CAP_INSTRUCTIONS);
 
 export interface AnchorCut {
 	firstKeptEntryId: string;
@@ -66,7 +75,7 @@ export function registerAnchorCompaction(pi: ExtensionAPI, deps: { compact: type
 	pi.on("session_before_compact", async (event, ctx) => {
 		const warn = (m: string) => ctx.hasUI && ctx.ui.notify(`anchor-compact: ${m}`, "warning");
 		const cut = planAnchorCut(ctx.sessionManager.buildSessionProjection(), event.branchEntries, ctx.model?.contextWindow ?? 0);
-		if (!cut && !process.env.PI_TOOLKIT_DIGEST_MODEL) return; // nothing to change: native compaction
+		// No early return without a cut: native-cut compactions still need the summary cap.
 		const preparation = cut ? applyCut(event.preparation, cut) : event.preparation;
 
 		// Digest model first; on failure (e.g. its window is smaller than the history) retry with the session model, same cut.
@@ -86,7 +95,7 @@ export function registerAnchorCompaction(pi: ExtensionAPI, deps: { compact: type
 					auth.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model,
 					auth.apiKey,
 					headers,
-					event.customInstructions,
+					withSummaryCap(event.customInstructions),
 					event.signal,
 					undefined,
 					undefined,

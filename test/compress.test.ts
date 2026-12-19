@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyCut, parseModelRef, planAnchorCut, registerAnchorCompaction } from "../src/auto-context/context/compress";
+import { applyCut, parseModelRef, planAnchorCut, registerAnchorCompaction, SUMMARY_CAP_INSTRUCTIONS } from "../src/auto-context/context/compress";
 
 let n = 0;
 const msg = (id: string, parentId: string | null, message: any) => ({ id, parentId, type: "message", message });
@@ -132,20 +132,23 @@ describe("registerAnchorCompaction trigger", () => {
 			const s = fakeSetup(["u", "A", "u", "A", "u"], { percent: null });
 			let capturedPrep: any;
 			let capturedModel: any;
+			let capturedInstructions: any;
 			registerAnchorCompaction(s.pi, {
-				compact: async (prep: any, model: any) => {
+				compact: async (prep: any, model: any, _key: any, _headers: any, instructions: any) => {
 					capturedPrep = prep;
 					capturedModel = model;
+					capturedInstructions = instructions;
 					return { summary: "s", firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore, details: prep.fileOps };
 				},
 			} as any);
 			const event: any = {
 				branchEntries: s.branch,
 				preparation: { firstKeptEntryId: "native", messagesToSummarize: [], turnPrefixMessages: [], isSplitTurn: false, tokensBefore: 123, fileOps: { read: [], edited: [] } },
-				customInstructions: undefined,
+				customInstructions: "focus on auth",
 				signal: { aborted: false },
 			};
 			const out = await s.handlers.session_before_compact(event, s.ctx);
+			expect(capturedInstructions).toBe(`focus on auth\n\n${SUMMARY_CAP_INSTRUCTIONS}`);
 			const callEntry = s.branch[1]!; // second-to-last anchor toolCall (only 2 anchors: idx 1 and 4)
 			expect(capturedPrep.firstKeptEntryId).toBe(callEntry.id);
 			expect(capturedModel.id).toBe("digestmodel");
@@ -153,6 +156,29 @@ describe("registerAnchorCompaction trigger", () => {
 		} finally {
 			if (prev === undefined) delete process.env.PI_TOOLKIT_DIGEST_MODEL;
 			else process.env.PI_TOOLKIT_DIGEST_MODEL = prev;
+		}
+	});
+
+	test("session_before_compact caps the summary on pi's own cut too", async () => {
+		const prev = process.env.PI_TOOLKIT_DIGEST_MODEL;
+		delete process.env.PI_TOOLKIT_DIGEST_MODEL;
+		try {
+			const s = fakeSetup(["u", "A", "u"], { percent: null }); // one anchor: no anchor cut
+			const calls: any[] = [];
+			registerAnchorCompaction(s.pi, {
+				compact: async (prep: any, model: any, _key: any, _headers: any, instructions: any) => {
+					calls.push({ prep, model, instructions });
+					return { summary: "s", firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore, details: prep.fileOps };
+				},
+			} as any);
+			const preparation = { firstKeptEntryId: "native", messagesToSummarize: [], turnPrefixMessages: [], isSplitTurn: false, tokensBefore: 1, fileOps: { read: [], edited: [] } };
+			await s.handlers.session_before_compact({ branchEntries: s.branch, preparation, customInstructions: undefined, signal: { aborted: false } }, s.ctx);
+			expect(calls).toHaveLength(1);
+			expect(calls[0].prep.firstKeptEntryId).toBe("native");
+			expect(calls[0].model.id).toBe("sessionmodel");
+			expect(calls[0].instructions).toBe(SUMMARY_CAP_INSTRUCTIONS);
+		} finally {
+			if (prev !== undefined) process.env.PI_TOOLKIT_DIGEST_MODEL = prev;
 		}
 	});
 });
