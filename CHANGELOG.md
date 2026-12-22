@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.19.0
+
+_2026-12-22_
+
+- fix(context-report): `/context` categories and extension allocation count only
+  what the next request carries, after compaction and thinning. They used to add
+  up the whole session branch, so long sessions showed categories far above
+  100%. Turns, messages, cache and cost still cover the whole session and are
+  labelled so.
+- feat(auto-context): thinning before the last anchor now also shortens long
+  `pi-intercom` messages, keeping their head and tail.
+- docs: the skill's research recipe said results before the *start* anchor are
+  truncated; it is everything before the *last* one.
+
 ## 0.18.0
 
 _2026-12-19_
