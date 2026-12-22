@@ -1,5 +1,16 @@
 import { isAnchorToolResult } from "./anchors.js";
 
+/** Old intercom messages longer than this keep only their head and tail. */
+const INTERCOM_LIMIT = 900;
+const INTERCOM_HEAD = 600;
+const INTERCOM_TAIL = 200;
+
+function trimIntercomText(text: string): string {
+	if (text.length <= INTERCOM_LIMIT) return text;
+	const dropped = text.length - INTERCOM_HEAD - INTERCOM_TAIL;
+	return `${text.slice(0, INTERCOM_HEAD)}…[✂ ${dropped} chars trimmed from history]\n${text.slice(-INTERCOM_TAIL)}`;
+}
+
 /**
  * Thin out everything before the last anchor, in place.
  *
@@ -7,7 +18,7 @@ import { isAnchorToolResult } from "./anchors.js";
  * the reasoning attached to it are never disturbed. Returns true when anything
  * changed.
  *
- * Two kinds of residue, handled differently:
+ * Three kinds of residue, handled differently:
  *
  * - **Tool results** are truncated to a stub. They are data, so a marker telling
  *   the model something was here is enough.
@@ -18,6 +29,11 @@ import { isAnchorToolResult } from "./anchors.js";
  *   earlier ones are recommended, not required. Removal is the only safe edit —
  *   the signature authenticates the block, so a rewritten one is rejected while
  *   an absent one is fine.
+ * - **Intercom messages** keep their head (sender, reply instructions, start of
+ *   the request) and tail.
+ *
+ * Tool-call arguments are left whole on purpose: they are the model's own calls,
+ * and models shown shortened ones copied the marker into new files.
  */
 export function thinBeforeLastAnchor(messages: any[]): boolean {
 	if (!messages || messages.length === 0) return false;
@@ -52,6 +68,23 @@ export function thinBeforeLastAnchor(messages: any[]): boolean {
 			if (kept.length !== m.content.length && kept.length > 0) {
 				m.content = kept;
 				modified = true;
+			}
+		} else if (m?.role === "custom" && m.customType === "intercom_message") {
+			if (typeof m.content === "string") {
+				const next = trimIntercomText(m.content);
+				if (next !== m.content) {
+					m.content = next;
+					modified = true;
+				}
+			} else if (Array.isArray(m.content)) {
+				for (const part of m.content) {
+					if (part?.type !== "text" || typeof part.text !== "string") continue;
+					const next = trimIntercomText(part.text);
+					if (next !== part.text) {
+						part.text = next;
+						modified = true;
+					}
+				}
 			}
 		}
 	}

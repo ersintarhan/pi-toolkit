@@ -107,4 +107,38 @@ describe("thinBeforeLastAnchor", () => {
 		expect(messages[1].content.map((b: any) => b.type)).toEqual(["toolCall"]);
 		expect(codemodeAnchor.content).toBe("Script completed\n[Anchor: cm-phase]\ndone");
 	});
+
+	// Models shown their own shortened calls copied the marker into new files.
+	test("leaves tool-call arguments whole", () => {
+		const write = { type: "toolCall", name: "write", id: "w1", arguments: { path: "a", content: "c".repeat(900) } };
+		thinBeforeLastAnchor([user(), assistant(write), result(), anchor()]);
+		expect(write.arguments.content).toBe("c".repeat(900));
+	});
+
+	describe("intercom messages", () => {
+		const intercom = (content: any) => ({ role: "custom", customType: "intercom_message", content });
+
+		test("keeps the sender, the reply instructions and the end of the body", () => {
+			const head = '**From planner** (/repo)\n\nTo reply, use the intercom tool: intercom({ action: "reply", replyTo: "msg-42" })';
+			const m = intercom(`${head}\n\n${"b".repeat(3000)} which option?`);
+			const messages: any[] = [user(), m, anchor()];
+
+			expect(thinBeforeLastAnchor(messages)).toBe(true);
+			expect(m.content).toStartWith(head);
+			expect(m.content).toEndWith("which option?");
+			expect(m.content.length).toBeLessThan(900);
+		});
+
+		test("leaves short, newer and other custom messages alone", () => {
+			const short = intercom("ping");
+			const other = { role: "custom", customType: "hindsight-memory", content: "h".repeat(3000) };
+			const fresh = intercom("f".repeat(3000));
+			const messages: any[] = [user(), short, other, anchor(), fresh];
+
+			expect(thinBeforeLastAnchor(messages)).toBe(false);
+			expect(short.content).toBe("ping");
+			expect(other.content).toHaveLength(3000);
+			expect(fresh.content).toHaveLength(3000);
+		});
+	});
 });

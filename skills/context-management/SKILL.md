@@ -11,7 +11,7 @@ Manage your own context window proactively. Read the conversation for signals of
 
 Your session is an **append-only tape** forming a tree. **Anchors** mark past state at meaningful boundaries (retrospective only, not todos). Changing direction is a **pivot** within a session — jump back to an earlier anchor and carry forward the lessons.
 
-Tool results older than the last anchor are auto-truncated; anchors themselves stay verbatim. Context usage and the current anchor appear only in the human-facing footer; use semantic milestone signals below rather than expecting model-facing status injection.
+Tool results and long intercom messages older than the last anchor are auto-truncated; anchors themselves stay verbatim. Context usage and the current anchor appear only in the human-facing footer; use semantic milestone signals below rather than expecting model-facing status injection.
 
 ## Core Loop
 
@@ -66,7 +66,7 @@ You need to read a long doc / many files to decide, but the reading itself is no
 context(anchor, name="auth-lib-choice-start", summary="about to evaluate PyJWT vs python-jose vs authlib for agent auth.")
 # ... read 3 docs, skim 20 files ...
 context(anchor, name="auth-lib-chosen-pyjwt", summary="chose PyJWT: active maintenance, stdlib-only deps, jose archives too much unused algo surface.")
-# older tool-heavy entries are now auto-truncated before the start anchor.
+# tool results before this last anchor, the research included, are now auto-truncated.
 ```
 
 Result: decision preserved, research noise dropped, no compact needed.

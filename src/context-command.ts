@@ -7,6 +7,7 @@
 
 import { estimateTokens, type ContextUsage, type ExtensionAPI, type ExtensionCommandContext, type Theme, type ToolInfo, type SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { thinBeforeLastAnchor } from "./auto-context/context/thin.js";
 
 type TextBlock = { type?: string; text?: string };
 type ImageBlock = { type?: string; data?: string; mimeType?: string };
@@ -32,9 +33,6 @@ type MessageLike = {
 type SessionEntryLike = {
 	type?: string;
 	message?: MessageLike;
-	customType?: string;
-	content?: string | ContentBlock[];
-	summary?: string;
 };
 
 type CategoryKey =
@@ -296,6 +294,83 @@ function buildCommandSections(pi: ExtensionAPI): { detailSections: DetailSection
 	return { detailSections: sections };
 }
 
+interface MessageAccounting {
+	messages: number;
+	assistant: number;
+	thinking: number;
+	toolResults: number;
+	custom: number;
+	compaction: number;
+	images: number;
+	allocations: ExtensionAllocation[];
+}
+
+/** Estimate what `messages` cost, by category. Expects the list the model receives, not raw session history. */
+export function accountMessages(messages: readonly unknown[]): MessageAccounting {
+	const total = { messages: 0, assistant: 0, thinking: 0, toolResults: 0, custom: 0, compaction: 0, images: 0 };
+	const customAllocations = new Map<string, ExtensionAllocation>();
+
+	for (const raw of messages) {
+		const msg = raw as MessageLike;
+		if (msg.role === "user") {
+			const tokens = estimateContentTokens(msg.content);
+			total.messages += tokens.text;
+			total.images += tokens.images;
+		} else if (msg.role === "assistant") {
+			if (!Array.isArray(msg.content)) continue;
+			for (const rawBlock of msg.content) {
+				if (!rawBlock || typeof rawBlock !== "object") continue;
+				const block = rawBlock as ContentBlock;
+				if (block.type === "text" && typeof (block as TextBlock).text === "string") {
+					total.assistant += estimateStringTokens((block as TextBlock).text ?? "");
+				} else if (block.type === "thinking" && typeof (block as ThinkingBlock).thinking === "string") {
+					total.thinking += estimateStringTokens((block as ThinkingBlock).thinking ?? "");
+				} else if (block.type === "toolCall" || block.type === "tool_use" || "toolCallId" in block) {
+					const toolBlock = block as ToolCallBlock;
+					total.assistant += estimateStringTokens(toolBlock.name ?? "tool") + safeJsonTokens(toolBlock.arguments);
+				}
+			}
+		} else if (msg.role === "toolResult") {
+			const tokens = estimateContentTokens(msg.content);
+			total.toolResults += tokens.text;
+			total.images += tokens.images;
+		} else if (msg.role === "custom") {
+			if (msg.customType === CUSTOM_TYPE) continue;
+			const tokens = estimateContentTokens(msg.content);
+			total.custom += tokens.text;
+			total.images += tokens.images;
+			addAllocation(customAllocations, msg.customType ?? "custom", "customMessages", tokens.text + tokens.images);
+		} else if (msg.role === "branchSummary" || msg.role === "compactionSummary") {
+			total.compaction += estimateStringTokens(msg.summary ?? "");
+		} else if (msg.role === "bashExecution") {
+			// pi's `!` shell-command messages (command + output) are injected into
+			// context via bashExecutionToText; `!!` ones are kept out of it.
+			const bash = msg as { command?: string; output?: string; excludeFromContext?: boolean };
+			if (bash.excludeFromContext) continue;
+			total.toolResults += estimateStringTokens(`${bash.command ?? ""}\n${bash.output ?? ""}`);
+		}
+	}
+
+	return { ...total, allocations: Array.from(customAllocations.values()) };
+}
+
+/**
+ * The messages the next request carries: the compaction-aware projection, with
+ * the same thinning the context-management feature applies when it is loaded.
+ * getBranch() would also return everything already compacted away.
+ */
+function activeMessages(ctx: ExtensionCommandContext, pi: ExtensionAPI): unknown[] {
+	const messages = structuredClone(ctx.sessionManager.buildSessionProjection().messages);
+	let thins = false;
+	try {
+		thins = pi.getAllTools().some((tool) => tool.name === "context");
+	} catch {
+		// Tool registry not ready: report the projection unthinned.
+	}
+	if (thins) thinBeforeLastAnchor(messages);
+	return messages;
+}
+
 function computeBreakdown(ctx: ExtensionCommandContext, pi: ExtensionAPI): ContextBreakdown | null {
 	const usage: ContextUsage | undefined = ctx.getContextUsage();
 	if (!usage || usage.contextWindow <= 0) return null;
@@ -314,84 +389,25 @@ function computeBreakdown(ctx: ExtensionCommandContext, pi: ExtensionAPI): Conte
 		skillTokens = 0;
 	}
 
-	let messageTokens = 0;
-	let assistantTokens = 0;
-	let thinkingTokens = 0;
-	let toolResultTokens = 0;
-	let customTokens = 0;
-	let compactionTokens = 0;
-	// Guard against double-counting a compaction summary that appears both as a
-	// message-role entry and as a session-entry (pi internal shapes vary).
-	const compactionSeen = new Set<string | number>();
-	let imageTokens = 0;
+	// Session totals cover the whole branch, compacted history included.
 	let cacheRead = 0;
 	let cacheWrite = 0;
 	let totalCost = 0;
 	let messageCount = 0;
 	let turnCount = 0;
-	const customAllocations = new Map<string, ExtensionAllocation>();
-
 	for (const entry of branch) {
 		const msg = entry.message;
-		if (entry.type === "message" && msg?.role) {
-			if (msg.role === "custom" && msg.customType === CUSTOM_TYPE) continue;
-			messageCount++;
-
-			if (msg.role === "user") {
-				const tokens = estimateContentTokens(msg.content);
-				messageTokens += tokens.text;
-				imageTokens += tokens.images;
-			} else if (msg.role === "assistant") {
-				turnCount++;
-				cacheRead += msg.usage?.cacheRead ?? 0;
-				cacheWrite += msg.usage?.cacheWrite ?? 0;
-				totalCost += msg.usage?.cost?.total ?? 0;
-
-				if (Array.isArray(msg.content)) {
-					for (const rawBlock of msg.content) {
-						if (!rawBlock || typeof rawBlock !== "object") continue;
-						const block = rawBlock as ContentBlock;
-						if (block.type === "text" && typeof (block as TextBlock).text === "string") {
-							assistantTokens += estimateStringTokens((block as TextBlock).text ?? "");
-						} else if (block.type === "thinking" && typeof (block as ThinkingBlock).thinking === "string") {
-							thinkingTokens += estimateStringTokens((block as ThinkingBlock).thinking ?? "");
-						} else if (block.type === "toolCall" || block.type === "tool_use" || "toolCallId" in block) {
-							const toolBlock = block as ToolCallBlock;
-							assistantTokens += estimateStringTokens(toolBlock.name ?? "tool") + safeJsonTokens(toolBlock.arguments);
-						}
-					}
-				}
-			} else if (msg.role === "toolResult") {
-				const tokens = estimateContentTokens(msg.content);
-				toolResultTokens += tokens.text;
-				imageTokens += tokens.images;
-			} else if (msg.role === "custom") {
-				const tokens = estimateContentTokens(msg.content);
-				customTokens += tokens.text;
-				imageTokens += tokens.images;
-				addAllocation(customAllocations, msg.customType ?? "custom", "customMessages", tokens.text + tokens.images);
-			} else if (msg.role === "branchSummary" || msg.role === "compactionSummary") {
-				compactionTokens += estimateStringTokens(msg.summary ?? "");
-				compactionSeen.add(msg.summary ?? "");
-			} else if (msg.role === "bashExecution") {
-				// pi's `!`/`!!` shell-command messages (command + output) are injected
-				// into context via bashExecutionToText, so attribute their tokens here.
-				const bash = msg as { command?: string; output?: string };
-				toolResultTokens += estimateStringTokens(`${bash.command ?? ""}\n${bash.output ?? ""}`);
-			}
-		} else if (
-			(entry.type === "compaction" || entry.type === "branch_summary") &&
-			!compactionSeen.has(entry.summary ?? "")
-		) {
-			compactionTokens += estimateStringTokens(entry.summary ?? "");
-		} else if (entry.type === "custom_message") {
-			if (entry.customType === CUSTOM_TYPE) continue;
-			const tokens = estimateContentTokens(entry.content);
-			customTokens += tokens.text;
-			imageTokens += tokens.images;
-			addAllocation(customAllocations, entry.customType ?? "custom", "customMessages", tokens.text + tokens.images);
-		}
+		if (entry.type !== "message" || !msg?.role) continue;
+		if (msg.role === "custom" && msg.customType === CUSTOM_TYPE) continue;
+		messageCount++;
+		if (msg.role !== "assistant") continue;
+		turnCount++;
+		cacheRead += msg.usage?.cacheRead ?? 0;
+		cacheWrite += msg.usage?.cacheWrite ?? 0;
+		totalCost += msg.usage?.cost?.total ?? 0;
 	}
+
+	const active = accountMessages(activeMessages(ctx, pi));
 
 	const mk = (key: CategoryKey, label: string, tokens: number, glyph: string, code: number): Category | null => {
 		if (tokens <= 0 && key !== "free") return null;
@@ -401,23 +417,23 @@ function computeBreakdown(ctx: ExtensionCommandContext, pi: ExtensionAPI): Conte
 	const usedEstimateBeforeFree =
 		systemPromptTokens +
 		toolSections.systemToolsTokens +
-		messageTokens +
-		assistantTokens +
-		thinkingTokens +
-		toolResultTokens +
-		customTokens +
-		compactionTokens +
-		imageTokens +
+		active.messages +
+		active.assistant +
+		active.thinking +
+		active.toolResults +
+		active.custom +
+		active.compaction +
+		active.images +
 		skillTokens;
 	const totalTokens = usage.tokens ?? usedEstimateBeforeFree;
 	const freeTokens = Math.max(0, contextWindow - totalTokens);
 
-	const conversationTokens = messageTokens + assistantTokens + thinkingTokens + toolResultTokens + imageTokens;
+	const conversationTokens = active.messages + active.assistant + active.thinking + active.toolResults + active.images;
 	const categories = [
 		mk("system", "System prompts", systemPromptTokens, "⛁", 245),
 		mk("systemTools", "System tools", toolSections.systemToolsTokens, "⛁", 245),
-		mk("custom", "Custom agents", customTokens, "⛁", 117),
-		mk("compaction", "Compaction summaries", compactionTokens, "⛁", 208),
+		mk("custom", "Custom agents", active.custom, "⛁", 117),
+		mk("compaction", "Compaction summaries", active.compaction, "⛁", 208),
 		mk("skills", "Skills", skillTokens, "⛁", 220),
 		mk("messages", "Messages", conversationTokens, "⛁", 141),
 		mk("free", "Free space", freeTokens, "⛶", 240),
@@ -438,7 +454,7 @@ function computeBreakdown(ctx: ExtensionCommandContext, pi: ExtensionAPI): Conte
 		detailSections: [...toolSections.detailSections, ...commandSections.detailSections],
 		extensionAllocations: mergeAllocations(
 			toolSections.allocations,
-			Array.from(customAllocations.values()),
+			active.allocations,
 		),
 	};
 }
@@ -554,7 +570,7 @@ function buildContextReport(breakdown: ContextBreakdown, width = 110): string {
 	}
 
 	lines.push("");
-	lines.push(`     Session Stats · Turns ${breakdown.turnCount} · Messages ${breakdown.messageCount} · Cache R ${formatTokens(breakdown.cacheRead)} · Cache W ${formatTokens(breakdown.cacheWrite)} · Cost $${breakdown.totalCost.toFixed(4)}`);
+	lines.push(`     Session Stats (whole session) · Turns ${breakdown.turnCount} · Messages ${breakdown.messageCount} · Cache R ${formatTokens(breakdown.cacheRead)} · Cache W ${formatTokens(breakdown.cacheWrite)} · Cost $${breakdown.totalCost.toFixed(4)}`);
 
 	if (breakdown.percent !== null && breakdown.percent >= 95) {
 		lines.push("     Near context limit — compaction strongly recommended");

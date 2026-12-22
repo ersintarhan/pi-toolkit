@@ -106,6 +106,7 @@ Adds the `context` tool with `view`, `recall`, `anchor`, and `pivot`, plus a bun
 
 - **Anchors** are retrospective checkpoints, stored as ordinary session entries — no side database, so they survive resume and branch navigation.
 - **Tool results before the last anchor are truncated out of the request.** The session file on disk keeps everything, but the running agent cannot pull that text back — there is no expand-back tool. An anchor's summary is the only surviving record of the work before it, which is why the skill insists summaries capture outcomes rather than topics.
+- **Long `pi-intercom` messages before the last anchor are shortened too,** keeping their head (sender, reply instructions, start of the request) and tail.
 - **`recall`** searches anchors across past sessions, scoped to the current cwd by default.
 - **Anchor-aware prompt caching:** on Anthropic, the rolling cache marker is shifted onto the last anchor's block instead of a new marker being added, so truncation stops invalidating the prefix every turn. It follows Pi's own payload markers and `PI_CACHE_RETENTION`, and adds nothing when Pi supplies no marker or retention is `none`.
 - An optional human-only TUI footer (`ctx … · anchor:…`) that is never sent to the model; disable `status-display.ts` to hide it.
