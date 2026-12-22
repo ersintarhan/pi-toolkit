@@ -3,7 +3,7 @@ import path from "node:path";
 import { Type } from "@sinclair/typebox";
 import { resolveTarget, getAnchors, findAnchorByName, formatAnchorContent, getEditorInjectionFor, type AnchorState } from "./anchors.js";
 import { scheduleAction } from "../command-actions.js";
-import { scanAnchors } from "../utils.js";
+import { excerpt, findAnchors, scanAnchors, type AnchorScanResult } from "../utils.js";
 
 const ContextActionSchema = Type.Union(
 	[
@@ -19,7 +19,7 @@ const ContextScopeSchema = Type.Union(
 	[Type.Literal("cwd"), Type.Literal("all")],
 	{
 		description:
-			'"cwd" (default) limits recall to sessions in the current working directory; "all" scans every session. For recall.',
+			'"cwd" (default) limits recall to this project: the current directory and its repository, worktrees included; "all" scans every session. For recall.',
 	},
 );
 
@@ -27,14 +27,20 @@ export const ContextParametersSchema = Type.Object({
 	action: ContextActionSchema,
 	limit: Type.Optional(Type.Number({ description: "Max results to show. Default: 30 for view, 10 for recall." })),
 	offset: Type.Optional(Type.Number({ description: "Skip N results. Default: 0. For view and recall." })),
-	keyword: Type.Optional(Type.String({ description: "Keyword (case-insensitive) matched against anchor name and summary. For recall." })),
+	keyword: Type.Optional(Type.String({ description: "Keyword (case-insensitive) matched against anchor name and summary; several words match in any order when the phrase itself is not found. For recall." })),
 	scope: Type.Optional(ContextScopeSchema),
 	name: Type.Optional(Type.String({ maxLength: 120, description: "Anchor name (must be unique). For anchor." })),
 	summary: Type.Optional(Type.String({ maxLength: 12_000, description: "Retrospective state: what's done, key decisions, what was confirmed. For anchor." })),
-	target: Type.Optional(Type.String({ description: "Target: anchor name, entry ID, or label. For pivot." })),
+	target: Type.Optional(Type.String({ description: "Target: anchor name, entry ID, or label. For pivot. For recall, an anchor name or ID to read in full, instead of keyword." })),
 	carryover: Type.Optional(Type.String({ maxLength: 16_000, description: "Required summary of current progress to carry into the new branch. For pivot." })),
 	message: Type.Optional(Type.String({ maxLength: 16_000, description: "Optional next-turn directive delivered as a user message. For pivot. Omit to leave the new branch idle." })),
 });
+
+/** Names where the session ran only when that is not here, e.g. in another worktree. */
+function describeMatch(m: AnchorScanResult, cwd: string): string {
+	const where = m.sessionCwd && m.sessionCwd !== cwd ? `  in ${m.sessionCwd}` : "";
+	return `${m.anchorName} [${m.anchorId}]  ${m.timestamp.slice(0, 10)}  @ ${path.basename(m.sessionFile)}${where}`;
+}
 
 export function registerContextRouter(pi: ExtensionAPI) {
 	pi.registerTool({
@@ -45,14 +51,14 @@ export function registerContextRouter(pi: ExtensionAPI) {
 			"anchor: create a retrospective checkpoint.",
 			"view: show current-session anchors.",
 			"pivot: jump with carryover summary.",
-			"recall: search past-session anchors by keyword, without switching.",
+			"recall: search past-session anchors by keyword, or read one in full by target, without switching.",
 		].join(" "),
 		promptSnippet: "Context management: anchor, view, pivot, recall",
 		promptGuidelines: [
 			"Use context(action='anchor') at meaningful task boundaries; summarize completed/decided state, not todos.",
 			"Use context(action='view') to see anchors in this session before deciding where to pivot.",
 			"Use context(action='pivot') to return to a prior anchor when changing approach; include carryover. Once scheduled, call no more tools and end the current turn immediately.",
-			"Use context(action='recall') before related work to check past session anchors.",
+			"Use context(action='recall') before related work to check past session anchors; results are excerpts, pass target to read one in full.",
 		],
 		parameters: ContextParametersSchema,
 		async execute(_id, params, signal, _onUpdate, ctx) {
@@ -125,13 +131,30 @@ export function registerContextRouter(pi: ExtensionAPI) {
 
 				// ── recall ──────────────────────────────
 				case "recall": {
+					if (!params.keyword && params.target) {
+						const [match, ...others] = await findAnchors(params.target, ctx.cwd, signal);
+						if (!match) {
+							return {
+								content: [{ type: "text", text: `No anchor named "${params.target}" and none with that ID. Search with \`keyword\` instead.` }],
+								details: { matches: 0 },
+							};
+						}
+						const more = others.length > 0
+							? `\n\nSame name, older: ${others.slice(0, 10).map(o => `[${o.anchorId}] ${o.timestamp.slice(0, 10)}`).join(", ")}`
+							: "";
+						return {
+							content: [{ type: "text", text: `${describeMatch(match, ctx.cwd)}\n\n${match.summary}${more}` }],
+							details: { matches: 1, anchors: [match] },
+						};
+					}
 					if (!params.keyword) {
-						return { content: [{ type: "text", text: "`keyword` is required for recall." }], details: {} };
+						return { content: [{ type: "text", text: "`keyword` or `target` is required for recall." }], details: {} };
 					}
 					const limit = Math.max(0, Math.trunc(params.limit ?? 10));
 					const offset = Math.max(0, Math.trunc(params.offset ?? 0));
 					const scope = (params.scope ?? "cwd") as "cwd" | "all";
-					const matches = await scanAnchors(params.keyword, scope, ctx.cwd, limit, offset, signal);
+					const keyword = params.keyword;
+					const matches = await scanAnchors(keyword, scope, ctx.cwd, limit, offset, signal);
 
 					if (matches.length === 0) {
 						return {
@@ -143,16 +166,10 @@ export function registerContextRouter(pi: ExtensionAPI) {
 					const uniqueSessions = new Set(matches.map(m => m.sessionFile));
 					const headerLine = `recall "${params.keyword}" (${matches.length} match${matches.length === 1 ? "" : "es"}, offset: ${offset}, across ${uniqueSessions.size} session${uniqueSessions.size === 1 ? "" : "s"}, scope: ${scope})`;
 
-					const lines = matches.map(m => {
-						const firstLine = (m.summary.split("\n")[0] ?? "").slice(0, 100);
-						const ellipsis = (m.summary.split("\n")[0] ?? "").length > 100 ? "..." : "";
-						const dateStr = m.timestamp ? m.timestamp.slice(0, 10) : "";
-						const basename = path.basename(m.sessionFile);
-						return `- ${m.anchorName} [${m.anchorId.slice(0, 8)}]  @ ${basename}\n  (${dateStr}) ${firstLine}${ellipsis}`;
-					});
+					const lines = matches.map(m => `- ${describeMatch(m, ctx.cwd)}\n  ${excerpt(m.summary, keyword)}`);
 
 					return {
-						content: [{ type: "text", text: [headerLine, "", ...lines, "", "Use the built-in `/resume` command to switch into a matching session."].join("\n") }],
+						content: [{ type: "text", text: [headerLine, "", ...lines, "", "These are excerpts. Read one in full with context(action='recall', target='<id>')."].join("\n") }],
 						details: { matches: matches.length, scope, offset, limit, anchors: matches },
 					};
 				}

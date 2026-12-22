@@ -5,7 +5,7 @@ import { basename, join } from "node:path";
 import { ExtensionRunner } from "@earendil-works/pi-coding-agent";
 import { clearCommandContext, patchBindCommandContext } from "../src/auto-context/command-actions";
 import { registerContextRouter } from "../src/auto-context/context/router";
-import { scanAnchors } from "../src/auto-context/utils";
+import { excerpt, findAnchors, scanAnchors } from "../src/auto-context/utils";
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -160,6 +160,79 @@ describe("scanAnchors", () => {
 		controller.abort();
 		await expect(scanAnchors("anything", "cwd", "/work", 10, 0, controller.signal))
 			.rejects.toMatchObject({ name: "AbortError" });
+	});
+});
+
+describe("recall results", () => {
+	const cwd = "/work/project";
+
+	function sessions(...files: Array<[cwd: string, ...lines: string[]]>): void {
+		const dir = join(agentSessionsDir(), "--any--");
+		mkdirSync(dir, { recursive: true });
+		files.forEach(([recorded, ...lines], i) =>
+			writeFileSync(join(dir, `${i}.jsonl`), entry({ type: "session", id: `s${i}`, cwd: recorded }) + lines.join("")));
+	}
+	async function recall(params: object): Promise<string> {
+		let tool: any;
+		registerContextRouter({ registerTool(value: unknown) { tool = value; } } as never);
+		const result = await tool.execute("call", { action: "recall", ...params }, undefined, () => {}, { cwd });
+		return result.content[0].text;
+	}
+
+	test("falls back to all words in any order, only when the phrase is not found", async () => {
+		sessions([cwd,
+			anchor("a", "one", "the limit for each retry is 7", "2026-01-01T00:00:00Z"),
+			anchor("b", "two", "retry only", "2026-01-02T00:00:00Z"),
+		]);
+		expect((await scanAnchors("retry limit", "cwd", cwd)).map((r) => r.anchorName)).toEqual(["one"]);
+		expect(await scanAnchors("retry banana", "cwd", cwd)).toEqual([]);
+
+		sessions([cwd,
+			anchor("a", "one", "limit of retry", "2026-01-02T00:00:00Z"),
+			anchor("b", "two", "the retry limit", "2026-01-01T00:00:00Z"),
+		]);
+		expect((await scanAnchors("retry limit", "cwd", cwd)).map((r) => r.anchorName)).toEqual(["two"]);
+		// Paging past the exact matches must not switch to the loose ones.
+		expect(await scanAnchors("retry limit", "cwd", cwd, 10, 1)).toEqual([]);
+	});
+
+	test("returns an anchor copied into a forked session once", async () => {
+		const shared = anchor("a", "one", "needle", "2026-01-01T00:00:00Z");
+		sessions([cwd, shared], [cwd, shared, anchor("b", "two", "needle", "2026-01-02T00:00:00Z")]);
+		expect((await scanAnchors("needle", "cwd", cwd)).map((r) => r.anchorName)).toEqual(["two", "one"]);
+	});
+
+	test("shows the text around the match", async () => {
+		sessions([cwd, anchor("a", "one", `First line\n${"filler ".repeat(100)}\nthe needle is here\n${"more ".repeat(100)}`, "2026-01-01T00:00:00Z")]);
+		const text = await recall({ keyword: "needle" });
+		expect(text).toContain("the needle is here");
+		expect(text).toContain("target='<id>'");
+		expect(text.length).toBeLessThan(700);
+	});
+
+	test("excerpt", () => {
+		expect(excerpt("short\n text", "short")).toBe("short text");
+		expect(excerpt("a ".repeat(300), "zzz")).toStartWith("a a"); // only the name matched
+		const long = excerpt(`${"x".repeat(500)} needle`, "needle"); // no space to break at
+		expect(long).toContain("needle");
+		expect(excerpt(`${"pad ".repeat(100)}wide deployment of it`, "it deployment")).toContain("deployment");
+	});
+
+	test("reads one anchor in full by id or name, from another project if needed", async () => {
+		const summary = `start ${"x".repeat(2000)} end`;
+		sessions(
+			[cwd, anchor("aaaa1111", "plan", "old plan", "2026-01-01T00:00:00Z"), anchor("bbbb2222", "plan", summary, "2026-01-02T00:00:00Z")],
+			["/work/elsewhere", anchor("cccc3333", "far", "far away", "2026-01-03T00:00:00Z"), anchor("dddd4444", "plan", "not ours", "2026-01-04T00:00:00Z")],
+		);
+		const byName = await recall({ target: "plan" });
+		expect(byName).toContain(summary);
+		expect(byName).toContain("Same name, older: [aaaa1111] 2026-01-01");
+		expect(byName).not.toContain("dddd4444");
+		expect(await recall({ target: "aaaa1111" })).toContain("old plan");
+		expect(await recall({ target: "far" })).toContain("in /work/elsewhere\n\nfar away");
+		expect(await findAnchors("pla", cwd)).toEqual([]);
+		expect(await recall({ target: "pla" })).toContain("No anchor named");
+		expect(await recall({})).toContain("required for recall");
 	});
 });
 

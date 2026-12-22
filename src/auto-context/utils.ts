@@ -1,47 +1,12 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { isAnchorEntry } from "./context/anchors.js";
+import { projectMatcher } from "./project-scope.js";
 
 function getSessionsDir(): string {
 	return path.join(getAgentDir(), "sessions");
-}
-
-// Home prefixes that may introduce the same project. The local home covers the
-// normal case; the /Users and /home spellings cover a session that was recorded
-// on another OS and synced here. Restricted to the current username so two
-// accounts on one machine never collapse into each other.
-let cachedHomePrefixes: string[] | undefined;
-function homePrefixes(): string[] {
-	if (cachedHomePrefixes) return cachedHomePrefixes;
-	const home = os.homedir();
-	const user = path.basename(home);
-	cachedHomePrefixes = [...new Set([home, `/Users/${user}`, `/home/${user}`])];
-	return cachedHomePrefixes;
-}
-
-/**
- * Rewrite a leading home directory to "~" so one project matches itself across
- * machines.
- *
- * A synced session keeps the cwd it was recorded with, and typically only the
- * home prefix differs: `/Users/me/proj` on macOS against `/home/me/proj` on
- * Linux. Comparing the home-relative form lets a `cwd`-scoped recall see both.
- * Paths outside home are returned unchanged, since they cannot be reconciled.
- *
- * An unknown cwd stays undefined so it still fails a scope check, as before.
- */
-function homeRelative(dir: string | undefined): string | undefined {
-	if (dir === undefined) return undefined;
-	for (const home of homePrefixes()) {
-		if (dir === home) return "~";
-		if (dir.startsWith(home + path.sep) || dir.startsWith(home + "/")) {
-			return "~" + dir.slice(home.length);
-		}
-	}
-	return dir;
 }
 
 interface SessionFile {
@@ -144,28 +109,18 @@ function peekSessionCwd(file: string, mtime: number): string | undefined {
 	}
 }
 
-export async function scanAnchors(
-	keyword: string,
-	scope: "cwd" | "all",
-	cwd: string,
-	limit = 10,
-	offset = 0,
-	signal?: AbortSignal,
-): Promise<AnchorScanResult[]> {
-	if (signal?.aborted) throw abortError();
-	if (limit <= 0) return [];
+export type AnchorScope = "cwd" | "all";
 
-	const lowerKw = keyword.toLowerCase();
-	const results: AnchorScanResult[] = [];
+/** Every anchor in scope, newest first. Forked sessions repeat their parent's entries; each is returned once. */
+async function anchorsInScope(scope: AnchorScope, cwd: string, signal?: AbortSignal): Promise<AnchorScanResult[]> {
+	if (signal?.aborted) throw abortError();
+	const results = new Map<string, AnchorScanResult>();
 	const timeValue = (ts: string) => {
 		const value = Date.parse(ts);
 		return Number.isFinite(value) ? value : 0;
 	};
 	const files = listSessionFiles();
-
-	// Sessions synced from another machine record that machine's home prefix, so
-	// scope matching compares home-relative paths rather than literal ones.
-	const wantCwd = homeRelative(cwd);
+	const inProject = projectMatcher(cwd);
 
 	for (const { file, mtime } of files) {
 		if (signal?.aborted) throw abortError();
@@ -175,18 +130,16 @@ export async function scanAnchors(
 		// stays authoritative for headers this cannot read.
 		if (scope === "cwd") {
 			const peeked = peekSessionCwd(file, mtime);
-			if (peeked !== undefined && homeRelative(peeked) !== wantCwd) continue;
+			if (peeked !== undefined && !inProject(peeked)) continue;
 		}
 
 		const cached = await loadSessionAnchors(file, mtime, signal);
-		if (scope === "cwd" && homeRelative(cached.cwd) !== wantCwd) continue;
-		if (cached.anchors.length === 0) continue;
+		if (scope === "cwd" && !inProject(cached.cwd)) continue;
 
 		for (const a of cached.anchors) {
-			if (signal?.aborted) throw abortError();
-			const haystack = `${a.anchorName}\n${a.summary}`.toLowerCase();
-			if (!haystack.includes(lowerKw)) continue;
-			results.push({
+			const key = `${a.anchorId}\n${a.timestamp}\n${a.anchorName}`;
+			if (results.has(key)) continue;
+			results.set(key, {
 				sessionFile: file,
 				sessionId: cached.sessionId ?? "",
 				sessionCwd: cached.cwd,
@@ -203,8 +156,68 @@ export async function scanAnchors(
 		if (!existing.has(file)) _anchorCache.delete(file);
 	}
 
-	results.sort((a, b) => timeValue(b.timestamp) - timeValue(a.timestamp));
-	return results.slice(offset, offset + limit);
+	return [...results.values()].sort((a, b) => timeValue(b.timestamp) - timeValue(a.timestamp));
+}
+
+const anchorText = (a: AnchorScanResult) => `${a.anchorName}\n${a.summary}`.toLowerCase();
+
+/** Words of a search phrase. Empty for a single word, which has nothing to split. */
+export function searchWords(keyword: string): string[] {
+	const words = keyword.toLowerCase().split(/[^\p{L}\p{N}_]+/u).filter((w) => w.length > 1);
+	return words.length > 1 ? [...new Set(words)] : [];
+}
+
+/**
+ * Anchors containing the keyword, newest first. When none contains it literally,
+ * those containing all of its words, in any order.
+ */
+export async function scanAnchors(
+	keyword: string,
+	scope: AnchorScope,
+	cwd: string,
+	limit = 10,
+	offset = 0,
+	signal?: AbortSignal,
+): Promise<AnchorScanResult[]> {
+	if (signal?.aborted) throw abortError();
+	if (limit <= 0) return [];
+
+	const anchors = await anchorsInScope(scope, cwd, signal);
+	const phrase = keyword.toLowerCase();
+	let found = anchors.filter((a) => anchorText(a).includes(phrase));
+	const words = searchWords(keyword);
+	if (found.length === 0 && words.length > 0) {
+		found = anchors.filter((a) => words.every((w) => anchorText(a).includes(w)));
+	}
+	return found.slice(offset, offset + limit);
+}
+
+/** Anchors with this exact id or name, newest first: from this project, or from any when it has none. */
+export async function findAnchors(target: string, cwd: string, signal?: AbortSignal): Promise<AnchorScanResult[]> {
+	const wanted = target.trim().toLowerCase();
+	for (const scope of ["cwd", "all"] as const) {
+		const found = (await anchorsInScope(scope, cwd, signal)).filter(
+			(a) => a.anchorId.toLowerCase() === wanted || a.anchorName.toLowerCase() === wanted,
+		);
+		if (found.length > 0) return found;
+	}
+	return [];
+}
+
+const EXCERPT_BEFORE = 80;
+const EXCERPT_LENGTH = 260;
+
+/** The part of a summary around the match, on one line. Falls back to the start when only the name matched. */
+export function excerpt(summary: string, keyword: string): string {
+	const text = summary.replace(/\s+/g, " ").trim();
+	const lower = text.toLowerCase();
+	// The longest word is usually the most specific one.
+	const terms = [keyword.toLowerCase().replace(/\s+/g, " ").trim(), ...searchWords(keyword).sort((a, b) => b.length - a.length)];
+	const at = terms.map((t) => lower.indexOf(t)).find((i) => i >= 0) ?? 0;
+	const start = at <= EXCERPT_BEFORE ? 0 : text.indexOf(" ", at - EXCERPT_BEFORE) + 1;
+	const from = start > at ? at : start;
+	const end = from + EXCERPT_LENGTH;
+	return `${from > 0 ? "…" : ""}${text.slice(from, end)}${end < text.length ? "…" : ""}`;
 }
 
 // ── Anchor cache ────────────────────────────────────

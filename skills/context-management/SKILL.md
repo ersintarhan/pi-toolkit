@@ -25,9 +25,11 @@ Tool results and long intercom messages older than the last anchor are auto-trun
 
 Signals: user mentions a topic you might have worked on, task resembles prior work, user says "continue from where we were".
 
-1. `context(recall, keyword=<topic>)` — default scope is `cwd`; pass `scope="all"` for cross-project.
-2. If a relevant session is found, use the built-in `/resume` slash command to switch into it.
-3. Otherwise proceed fresh.
+1. `context(recall, keyword=<topic>)` — default scope is `cwd` (this repository, worktrees included); pass `scope="all"` for cross-project.
+   One distinctive word works best. Results are excerpts around the match.
+2. `context(recall, target=<id or name>)` reads one anchor in full. Do this before relying on it.
+3. To continue that session itself, the user can switch with the built-in `/resume` slash command.
+4. Otherwise proceed fresh.
 
 `recall` only reads anchor summaries across stored sessions — it does not switch you. That keeps it safe to call speculatively.
 
