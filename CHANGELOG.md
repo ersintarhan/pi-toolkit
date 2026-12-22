@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.20.0
+
+_2026-12-22_
+
+- feat(auto-context): `recall` shows the text around each match instead of the
+  summary's first 100 characters, and `recall` with `target` reads one anchor in
+  full by name or ID.
+- feat(auto-context): a `recall` phrase that no anchor contains now matches
+  anchors with all of its words, in any order.
+- feat(auto-context): `recall` treats a git repository, its subdirectories and its
+  worktrees as one project. Deleted worktrees under a shared `worktrees/` folder
+  are still found from inside that folder.
+- fix(auto-context): an anchor copied into forked sessions is listed once.
+
 ## 0.19.0
 
 _2026-12-22_
