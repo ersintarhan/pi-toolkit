@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.20.2
+
+_2026-12-23_
+
+- fix(anchor-cache): saving an anchor no longer rewrites the whole prompt cache on
+  Anthropic models. The previous anchor keeps its cache breakpoint, so only the
+  part after it is written again. Before, this cost grew with every anchor in a
+  long session.
+
 ## 0.20.1
 
 _2026-12-23_
