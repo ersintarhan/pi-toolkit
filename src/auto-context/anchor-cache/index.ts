@@ -17,11 +17,15 @@
  *   pi default       : [system, tools, last_user]                = 3 markers
  *   + better-cache   : [system, tools, last_user, last_tool_use] = 4 markers
  *   our shift        : [system, tools, LAST_ANCHOR, last_tool_use] (replaces last_user)
+ *   from anchor two  : [system, PREVIOUS_ANCHOR, LAST_ANCHOR, last_user]
+ *
+ * The previous anchor is where the last cache entry that survives a new anchor
+ * was written, so it needs a breakpoint of its own to be found again.
  *
  * Native OAuth marks both identity and prompt; under budget pressure, discard
  * the redundant identity breakpoint before the rolling tail (keep its text).
  *
- * Net marker count: unchanged. The anchor adopts Pi's canonical retention
+ * The anchor adopts Pi's canonical retention
  * setting or the payload's existing marker TTL, and all markers are normalized
  * to avoid invalid mixed-TTL payloads. Payloads without a marker are untouched.
  *
@@ -52,6 +56,7 @@ import {
 	findToolResultBlock,
 	setMessageMarker,
 	dropMessageMarker,
+	keepPreviousAnchor,
 	listMarkers,
 	enforceMarkerLimit,
 	countMarkersRaw,
@@ -114,10 +119,13 @@ export default function (pi: ExtensionAPI) {
 		// Find on-branch anchor toolResult entries; we want the last (newest) one.
 		const branch = ctx.sessionManager?.getBranch?.() ?? [];
 		let lastAnchorToolCallId: string | null = null;
+		let previousAnchorToolCallId: string | null = null;
 		for (const entry of branch) {
 			if (!isAnchorEntry(entry)) continue;
 			const tcid = (entry as any)?.message?.toolCallId;
-			if (typeof tcid === "string" && tcid.length > 0) lastAnchorToolCallId = tcid;
+			if (typeof tcid !== "string" || tcid.length === 0) continue;
+			previousAnchorToolCallId = lastAnchorToolCallId;
+			lastAnchorToolCallId = tcid;
 		}
 		if (!lastAnchorToolCallId) {
 			const droppedByLimit = enforceMarkerLimit(payload, markerBudget);
@@ -157,6 +165,10 @@ export default function (pi: ExtensionAPI) {
 		// Rolling post-anchor markers restart every turn; keep them on 5m so the
 		// 1h write premium is paid once per anchor, not every turn.
 		if (anchorTTL === "1h") clampPostAnchorMarkerTTLs(payload, anchorLoc.msgIdx);
+
+		if (previousAnchorToolCallId && markerBudget >= 4) {
+			keepPreviousAnchor(payload, previousAnchorToolCallId, { ...anchorControl }, markerBudget);
+		}
 
 		// Safety net: the default budget is Anthropic's four-marker limit.
 		const droppedByLimit = enforceMarkerLimit(payload, markerBudget);

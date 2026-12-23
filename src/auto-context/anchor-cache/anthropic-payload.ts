@@ -273,6 +273,26 @@ export function clampPostAnchorMarkerTTLs(payload: AnthropicPayload, anchorMsgId
 	}
 }
 
+/**
+ * Keep a breakpoint on the anchor before the last one. A new anchor clears the
+ * results between the two, so the last entry that still matches was written at
+ * the previous anchor, usually more than 20 blocks behind the new one. Without
+ * a breakpoint there the lookback misses it and the whole prefix is rewritten.
+ */
+export function keepPreviousAnchor(
+	payload: AnthropicPayload,
+	toolUseId: string,
+	control: CacheControl,
+	max = 4,
+): void {
+	const loc = findToolResultBlock(payload, toolUseId);
+	if (!loc) return;
+	setMessageMarker(payload, loc.msgIdx, loc.blockIdx, control, "previous_anchor");
+	// Tools come before the system prompt, so its breakpoint covers them too.
+	if (!payload.tools || countMarkersRaw(payload) <= max || !payload.system?.some((b) => b.cache_control)) return;
+	payload.tools.forEach((_, i) => dropToolsMarker(payload, i));
+}
+
 /** Count markers only in Anthropic-supported cache breakpoint locations. */
 export function countMarkersRaw(payload: AnthropicPayload): number {
 	let count = 0;

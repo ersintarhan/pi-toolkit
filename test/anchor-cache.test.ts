@@ -3,6 +3,7 @@ import {
   clampPostAnchorMarkerTTLs,
   countMarkersRaw,
   enforceMarkerLimit,
+  keepPreviousAnchor,
   setMessageMarker,
   normalizeCacheMarkerTTLs,
   resolveAnchorCacheTTL,
@@ -63,6 +64,39 @@ describe("anchor cache marker budget", () => {
     expect((value.messages[0].content as any[])[0].cache_control).toBeUndefined();
     expect((value.messages[1].content as any[])[0].cache_control.ttl).toBe("1h");
     expect((value.messages[2].content as any[])[0].cache_control.ttl).toBe("5m");
+  });
+});
+
+describe("previous anchor", () => {
+  const long = { type: "ephemeral", ttl: "1h" } as const;
+  const conversation = (system: number) => {
+    const value = payload(Array(system).fill("1h"));
+    value.tools = [{ name: "read", cache_control: { ...long } }];
+    value.messages = [
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "one", content: "first" }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "two", content: "second" }] },
+      { role: "user", content: [{ type: "text", text: "latest", cache_control: { ...long } }] },
+    ];
+    setMessageMarker(value, 1, 0, { ...long }, "last_anchor");
+    clampPostAnchorMarkerTTLs(value, 1);
+    return value;
+  };
+
+  for (const system of [1, 2]) test(`both anchors, the prompt and the rolling tail keep a breakpoint (${system} system blocks)`, () => {
+    const value = conversation(system);
+    keepPreviousAnchor(value, "one", { ...long });
+    enforceMarkerLimit(value);
+    expect(countMarkersRaw(value)).toBe(4);
+    expect(value.tools![0].cache_control).toBeUndefined();
+    expect(value.system!.at(-1)!.cache_control).toEqual(long);
+    expect(value.messages!.map((m) => (m.content as any[])[0].cache_control?.ttl)).toEqual(["1h", "1h", "5m"]);
+  });
+
+  test("an anchor that is no longer in the request changes nothing", () => {
+    const value = conversation(1);
+    const before = structuredClone(value);
+    keepPreviousAnchor(value, "gone", { ...long });
+    expect(value).toEqual(before);
   });
 });
 
