@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.20.1
+
+_2026-12-23_
+
+- fix(auto-context): the note left for a cleared tool result now says in plain
+  words that the model already read it. With the old `…✂N` marker, models could
+  take their own results for unseen, retract correct anchors and read everything
+  again. Claude Haiku 5.5 may still do so.
+- fix(auto-context): tool results of 200 characters or less stay whole, so short
+  confirmations are not lost.
+- fix(auto-context): results of calls made together with an anchor are no longer
+  cleared before the model has seen them.
+
 ## 0.20.0
 
 _2026-12-22_
