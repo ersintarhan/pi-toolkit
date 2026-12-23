@@ -20,6 +20,7 @@ describe("thinBeforeLastAnchor", () => {
 			user(),
 			assistant(think(), text(), call()),
 			result(),
+			assistant(call("context")),
 			anchor(),
 			assistant(think(), text()),
 		];
@@ -27,7 +28,25 @@ describe("thinBeforeLastAnchor", () => {
 		expect(thinBeforeLastAnchor(messages)).toBe(true);
 
 		expect(messages[1].content.map((b: any) => b.type)).toEqual(["text", "toolCall"]);
-		expect(messages[2].content).toMatch(/^y{20}…✂4000$/);
+		expect(messages[2].content).toBe(`${"y".repeat(20)}… [You already read this in full. The rest was cleared after you saved an anchor.]`);
+		expect(thinBeforeLastAnchor(structuredClone(messages))).toBe(false); // already thin
+	});
+
+	test("keeps short results whole", () => {
+		const messages: any[] = [user(), assistant(call()), result("s".repeat(200)), assistant(call("context")), anchor()];
+		expect(thinBeforeLastAnchor(messages)).toBe(false);
+	});
+
+	// The model sent these calls together with the anchor and has not seen the output.
+	test("keeps results of the anchor's own batch until the next anchor", () => {
+		const messages: any[] = [user(), assistant(call()), result(), assistant(call(), call("context")), result(), anchor()];
+		thinBeforeLastAnchor(messages);
+		expect(messages[2].content).toContain("already read");
+		expect(messages[4].content).toHaveLength(4000);
+
+		messages.push(assistant(call("context")), anchor("next"));
+		thinBeforeLastAnchor(messages);
+		expect(messages[4].content).toContain("already read");
 	});
 
 	// Anthropic requires a thinking block on the final assistant message, ahead of
@@ -86,10 +105,10 @@ describe("thinBeforeLastAnchor", () => {
 
 	test("handles array-shaped tool result content", () => {
 		const arrayResult = { role: "toolResult", toolName: "read", content: [{ type: "text", text: "z".repeat(900) }] };
-		const messages: any[] = [user(), arrayResult, anchor()];
+		const messages: any[] = [user(), arrayResult, assistant(call("context")), anchor()];
 
 		expect(thinBeforeLastAnchor(messages)).toBe(true);
-		expect(arrayResult.content[0].text).toMatch(/^z{20}…✂900$/);
+		expect(arrayResult.content[0].text).toMatch(/^z{20}… \[You already read this in full/);
 	});
 
 	test("recognizes codemode-wrapped anchors and thins earlier codemode results", () => {
@@ -100,10 +119,10 @@ describe("thinBeforeLastAnchor", () => {
 			details: { calls: [], anchor: { name: "cm-phase", summary: "done" } },
 			content: "Script completed\n[Anchor: cm-phase]\ndone",
 		};
-		const messages: any[] = [user(), assistant(think(), call("codemode")), priorCodemode, codemodeAnchor];
+		const messages: any[] = [user(), assistant(think(), call("codemode")), priorCodemode, assistant(call("codemode")), codemodeAnchor];
 
 		expect(thinBeforeLastAnchor(messages)).toBe(true);
-		expect(priorCodemode.content).toMatch(/^c{20}…✂1200$/);
+		expect(priorCodemode.content).toMatch(/^c{20}… \[You already read this in full/);
 		expect(messages[1].content.map((b: any) => b.type)).toEqual(["toolCall"]);
 		expect(codemodeAnchor.content).toBe("Script completed\n[Anchor: cm-phase]\ndone");
 	});

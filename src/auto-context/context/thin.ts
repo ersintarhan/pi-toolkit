@@ -5,6 +5,20 @@ const INTERCOM_LIMIT = 900;
 const INTERCOM_HEAD = 600;
 const INTERCOM_TAIL = 200;
 
+/** Shorter results stay whole: cutting them saves next to nothing and hides confirmations. */
+const RESULT_LIMIT = 200;
+const RESULT_HEAD = 20;
+
+/**
+ * The note has to say in plain words that the model did read this. Shown only a
+ * cut marker, models took their own past results for unseen, distrusted correct
+ * anchors and read everything again.
+ */
+function clearResultText(text: string): string {
+	if (text.length <= RESULT_LIMIT) return text;
+	return `${text.slice(0, RESULT_HEAD)}… [You already read this in full. The rest was cleared after you saved an anchor.]`;
+}
+
 function trimIntercomText(text: string): string {
 	if (text.length <= INTERCOM_LIMIT) return text;
 	const dropped = text.length - INTERCOM_HEAD - INTERCOM_TAIL;
@@ -20,8 +34,8 @@ function trimIntercomText(text: string): string {
  *
  * Three kinds of residue, handled differently:
  *
- * - **Tool results** are truncated to a stub. They are data, so a marker telling
- *   the model something was here is enough.
+ * - **Tool results** are truncated to a stub that says the model read them. Short
+ *   ones stay.
  * - **Assistant thinking** is dropped whole. It is the noisiest thing left in
  *   the window: high volume, in the model's own voice, and full of the dead ends
  *   it already abandoned. Anthropic only requires a thinking block on the
@@ -47,17 +61,28 @@ export function thinBeforeLastAnchor(messages: any[]): boolean {
 	}
 	if (lastAnchorIdx <= 0) return false;
 
+	// Results of the anchor's own batch arrived after the model wrote the summary,
+	// so it has not read them yet.
+	let batchStart = lastAnchorIdx;
+	while (batchStart > 0 && messages[batchStart - 1]?.role === "toolResult") batchStart--;
+
 	let modified = false;
 	for (let i = 0; i < lastAnchorIdx; i++) {
 		const m = messages[i];
 		if (m?.role === "toolResult" && !isAnchorToolResult(m)) {
-			if (typeof m.content === "string" && m.content.length > 50) {
-				m.content = m.content.slice(0, 20) + `…✂${m.content.length}`;
-				modified = true;
+			if (i >= batchStart) continue;
+			if (typeof m.content === "string") {
+				const next = clearResultText(m.content);
+				if (next !== m.content) {
+					m.content = next;
+					modified = true;
+				}
 			} else if (Array.isArray(m.content)) {
 				for (const part of m.content) {
-					if (part?.type === "text" && part.text && part.text.length > 50) {
-						part.text = part.text.slice(0, 20) + `…✂${part.text.length}`;
+					if (part?.type !== "text" || typeof part.text !== "string") continue;
+					const next = clearResultText(part.text);
+					if (next !== part.text) {
+						part.text = next;
 						modified = true;
 					}
 				}

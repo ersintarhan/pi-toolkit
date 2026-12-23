@@ -225,7 +225,10 @@ export function registerContextRouter(pi: ExtensionAPI) {
 					// - details.anchor: structured data for getAnchors() to discover via getEntries()
 					const content = formatAnchorContent(params.name, params.summary);
 					return {
-						content: [{ type: "text", text: content }],
+						content: [{
+							type: "text",
+							text: `${content}\n\n[Anchor saved. Earlier tool results are now shortened, but you did read them in full. Rely on this summary; read again only for details it lacks.]`,
+						}],
 						details: { anchor: anchorData },
 					};
 				}
