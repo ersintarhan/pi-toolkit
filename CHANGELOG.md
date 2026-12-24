@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.20.3
+
+_2026-12-24_
+
+- fix(auto-context): the footer now shows how many turns ago the last anchor was
+  saved, for example `anchor:done · 18 turns ago`. It used to count every session
+  entry, so records of other extensions, such as pi-swarm's worker messages, made
+  the number jump.
+
 ## 0.20.2
 
 _2026-12-23_
