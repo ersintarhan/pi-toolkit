@@ -81,7 +81,7 @@ export default function (pi: ExtensionAPI) {
 
 	function buildStatusParts(ctx: any): {
 		latestAnchorName?: string;
-		latestAnchorDistance: number;
+		turnsSinceAnchor: number;
 	} {
 		const branchEntries = ctx.sessionManager?.getBranch?.() ?? [];
 		const latestAnchor = branchEntries.filter(isAnchorEntry).at(-1);
@@ -89,7 +89,10 @@ export default function (pi: ExtensionAPI) {
 		const latestIdx = latestAnchor ? branchEntries.indexOf(latestAnchor) : -1;
 		return {
 			latestAnchorName,
-			latestAnchorDistance: latestIdx >= 0 ? branchEntries.length - 1 - latestIdx : 0,
+			// Extensions keep their own records in the session (pi-swarm: every worker message). Count only replies.
+			turnsSinceAnchor: latestIdx >= 0
+				? branchEntries.slice(latestIdx + 1).filter((entry: any) => entry.type === "message" && entry.message?.role === "assistant").length
+				: 0,
 		};
 	}
 
@@ -102,7 +105,7 @@ export default function (pi: ExtensionAPI) {
 		// Human-facing footer status; never injected into the transcript or editor.
 		const currentModel = ctx.model;
 		if (currentModel && ctx.hasUI) {
-			const { latestAnchorName, latestAnchorDistance } = buildStatusParts(ctx);
+			const { latestAnchorName, turnsSinceAnchor } = buildStatusParts(ctx);
 			const usage = ctx.getContextUsage?.();
 			const footerBits: string[] = [];
 			if (usage && typeof usage.percent === "number") {
@@ -110,7 +113,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (latestAnchorName) {
 				footerBits.push(
-					`anchor:${latestAnchorName}${latestAnchorDistance > 0 ? ` -${latestAnchorDistance}` : ""}`,
+					`anchor:${latestAnchorName}${turnsSinceAnchor > 0 ? ` · ${turnsSinceAnchor} turn${turnsSinceAnchor === 1 ? "" : "s"} ago` : ""}`,
 				);
 			}
 			setOptionalStatus(ctx, "auto-context", footerBits.length ? footerBits.join(" · ") : undefined);
